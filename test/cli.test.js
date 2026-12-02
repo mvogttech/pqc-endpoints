@@ -116,7 +116,8 @@ test('CLI verifies real handshakes, inputs and policy exits', async t => {
   const wrong = 'wrong.test:' + port;
   const mismatch = await run(process.execPath, [cli,'scan',wrong,'--resolve',wrong + ':127.0.0.1'], trustedEnv);
   assert.match(mismatch.stdout, /ERR_TLS_CERT_ALTNAME_INVALID/);
-  assert.match(mismatch.stdout, /Classical key exchange negotiated by default/);
+  assert.match(mismatch.stdout, /Key exchange +X25519 \(classical\) +ML-KEM-1024 +MISMATCH/);
+  assert.match(mismatch.stdout, /Handshake signature +Unavailable +ML-DSA-87 +UNKNOWN/);
   const unsupported = await invoke([targets[0],'--group','AbsentGroup','--format','json']);
   assert.equal(JSON.parse(unsupported.stdout).results[0].probe.stage, 'client');
   assert.equal((await invoke([targets[0],'--group','X25519:P-256'])).code, 1);

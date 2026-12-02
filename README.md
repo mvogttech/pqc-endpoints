@@ -9,15 +9,18 @@ npx pqc-endpoints scan www.cloudflare.com
 Sample output from December 2, 2026. The peer address and negotiated parameters can vary.
 
 ```text
-www.cloudflare.com:443 (104.16.124.96)
-NSA/CSS CNSA 2.0 (observed connection): NONCOMPLIANT. Observed X25519MLKEM768, expected ML-KEM-1024 key establishment. Observed EC, expected an ML-DSA-87 certificate key.
-Hybrid key exchange negotiated by default (X25519MLKEM768).
-TLSv1.3, TLS_AES_256_GCM_SHA384. Leaf certificate key: EC. Certificate trust: verified.
-The TLS handshake signature is unknown because this runtime does not expose it.
-X25519MLKEM768 was observed on the default connection.
+www.cloudflare.com:443 (104.16.123.96)
+NSA/CSS CNSA 2.0   NONCOMPLIANT   (default connection)
+Connection         TLSv1.3  |  Certificate trust: verified
+
+Check                Observed                 Expected     Result
+Key exchange         X25519MLKEM768 (hybrid)  ML-KEM-1024  MISMATCH
+Encryption           TLS_AES_256_GCM_SHA384   AES-256      MATCH
+Certificate key      EC                       ML-DSA-87    MISMATCH
+Handshake signature  Unavailable              ML-DSA-87    UNKNOWN
 ```
 
-Every scan includes a CNSA 2.0 verdict for the default connection. **Noncompliant** means at least one observed parameter conflicts with the profile. **Inconclusive** means the scanner could not establish a mismatch or confirm compliance. A successful separate group probe describes another connection and does not change this verdict. Use `--profile cnsa-2.0` for the individual checks, including parameter matches and unknowns.
+Every scan includes a CNSA 2.0 verdict for the default connection. **Noncompliant** means at least one observed parameter conflicts with the profile. **Inconclusive** means the scanner could not establish a mismatch or confirm compliance. A successful separate group probe describes another connection and does not change this verdict. The default report lists each checked parameter with its observed value, expected value, and result. Use `--profile cnsa-2.0` to include the individual checks in structured exports.
 
 ## Scan a list
 

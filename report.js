@@ -1,3 +1,5 @@
+import { findings } from './policy.js';
+
 const nextCheck = {
   dns: 'Check the hostname and DNS resolver, or supply a known address with --resolve.',
   tcp: 'Check that the address is reachable and the port has a listener.',
@@ -17,36 +19,49 @@ function address(r) {
   return (r.host.includes(':') ? '[' + r.host + ']' : r.host) + ':' + r.port;
 }
 
+const checkColumns = {
+  'cnsa-key-establishment': ['Key exchange', 'ML-KEM-1024'],
+  'cnsa-encryption': ['Encryption', 'AES-256'],
+  'cnsa-leaf-key': ['Certificate key', 'ML-DSA-87'],
+  'cnsa-handshake-signature': ['Handshake signature', 'ML-DSA-87']
+};
+
 export function plainReport(r) {
   const { baseline: b, probe: p } = r;
-  const lines = [address(r) + (b.peer || r.resolveAddress ? ' (' + (b.peer || r.resolveAddress) + ')' : '')];
-  lines.push(`NSA/CSS CNSA 2.0 (observed connection): ${r.cnsaVerdict.status.toUpperCase()}. ${r.cnsaVerdict.explanation}`);
+  const peer = b.peer || r.resolveAddress;
+  const lines = [address(r) + (peer ? ' (' + peer + ')' : ''),
+    'NSA/CSS CNSA 2.0   ' + r.cnsaVerdict.status.toUpperCase() + '   (default connection)'];
+
   if (b.status === 'connected') {
-    const kind = r.findings[0].status;
-    const label = { hybrid: 'Hybrid', classical: 'Classical', 'post-quantum': 'Post-quantum' }[kind];
-    lines.push(label ? `${label} key exchange negotiated by default (${b.group}).` :
-      `Default key exchange could not be classified (${b.group || 'group unavailable'}).`);
-    const key = b.chain?.[0]?.publicKey?.toUpperCase() || 'unknown';
-    lines.push(`${b.protocol}, ${b.cipher}. Leaf certificate key: ${key}. Certificate trust: ${b.trusted ? 'verified' : 'unverified'}.`);
-  } else lines.push('Default handshake did not complete.');
-  if (b.status === 'connected' && r.findings.length === 1) {
-    lines.push('The TLS handshake signature is unknown because this runtime does not expose it.');
+    lines.push(`Connection         ${b.protocol}  |  Certificate trust: ${b.trusted ? 'verified' : 'unverified'}`, '');
+    const checks = r.findings.length > 1 ? r.findings : findings(b, 'cnsa-2.0');
+    const rows = [['Check', 'Observed', 'Expected', 'Result']];
+    for (const f of checks.slice(1)) {
+      const [label, expected] = checkColumns[f.rule];
+      let observed = f.observed || 'Unavailable';
+      if (f.rule === 'cnsa-key-establishment' && f.observed && checks[0].status !== 'unknown') {
+        observed += ' (' + checks[0].status + ')';
+      }
+      if (f.rule === 'cnsa-leaf-key' && f.observed) observed = observed.toUpperCase();
+      const status = { 'parameter-match': 'MATCH', 'profile-review': 'REVIEW' }[f.status] || f.status.toUpperCase();
+      rows.push([label, observed, expected, status]);
+    }
+    const widths = rows[0].map((_, i) => Math.max(...rows.map(row => row[i].length)));
+    for (const row of rows) {
+      lines.push(row.map((cell, i) => i === row.length - 1 ? cell : cell.padEnd(widths[i])).join('  '));
+    }
+  } else {
+    lines.push('Default handshake  Failed');
   }
-  if (diagnostic(b)) lines.push(diagnostic(b));
-  const name = p.offer || p.group;
-  const probeText = {
-    'observed-by-default': `${name} was observed on the default connection.`,
-    'supported-when-requested': `A separate TLS 1.3 connection requested ${name} and negotiated ${p.group}.`,
-    'offer-rejected': `The peer rejected the TLS 1.3 offer restricted to ${name}. The alert applies to the whole offer.`,
-    'local-group-unavailable': `This client could not offer ${name}.`,
-    inconclusive: `The ${name} probe was inconclusive.`
-  };
-  lines.push(probeText[p.status]);
-  if (diagnostic(p)) lines.push(diagnostic(p));
-  const labels = { 'cnsa-key-establishment': 'key exchange', 'cnsa-encryption': 'encryption',
-    'cnsa-leaf-key': 'leaf key', 'cnsa-handshake-signature': 'handshake signature' };
-  for (const f of r.findings.slice(1)) {
-    lines.push(`CNSA ${labels[f.rule]}: ${f.status.replaceAll('-', ' ')}${f.observed ? ' (' + f.observed + ')' : ''}. ${f.reason}`);
+  const baselineIssue = diagnostic(b);
+  if (baselineIssue) lines.push(baselineIssue);
+  if (p.status !== 'observed-by-default') {
+    const state = { 'supported-when-requested': 'negotiated ' + p.group,
+      'offer-rejected': 'TLS offer rejected', 'local-group-unavailable': 'unavailable on this client',
+      inconclusive: 'inconclusive' }[p.status];
+    lines.push('', `Separate probe     ${p.offer}  |  ${state}`);
+    const probeIssue = diagnostic(p);
+    if (probeIssue && probeIssue !== baselineIssue) lines.push(probeIssue);
   }
   return lines.join('\n');
 }
