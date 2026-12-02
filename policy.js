@@ -43,10 +43,12 @@ const providerActions = {
 
 export const providerHints = Object.keys(providerActions);
 
-export function remediation(checks, provider) {
-  const actions = provider ? providerActions[provider] : listenerActions;
+export function remediation(checks, provider, source) {
+  const actions = provider && provider !== 'generic' ? providerActions[provider] : listenerActions;
   return checks.filter(f => f.status === 'mismatch').map(f => ({
-    rule: f.rule, action: actions[f.rule]
+    rule: f.rule, action: source === 'peer-ip' && provider === 'cloudflare'
+      ? `If Cloudflare terminates TLS: ${actions[f.rule]} For TLS passthrough: ${listenerActions[f.rule]}`
+      : actions[f.rule]
   }));
 }
 
@@ -74,14 +76,16 @@ export function cnsaVerdict(rows) {
 }
 
 export function findings(baseline, profile) {
-  const { group, cipher, chain = [] } = baseline;
+  const { cipher, chain = [] } = baseline;
+  const group = baseline.group || baseline.keyExchange;
   const rows = [];
   const add = (rule, observed, status, reason) => rows.push({ rule, observed: observed ?? null, status, reason });
   const hybrid = /^(X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024)$/i.test(group);
   const kem = /^ML-?KEM-?(512|768|1024)$/i.exec(group || '');
-  const classical = /^(X25519|X448|prime256v1|secp\d+[rk]1|P-(256|384|521)|ffdhe\d+)$/i.test(group);
+  const classical = /^(X25519|X448|prime256v1|secp\d+[rk]1|P-(256|384|521)|ffdhe\d+)$/i.test(group)
+    || (baseline.protocol === 'TLSv1.2' && /^(DHE?|ECDHE?|RSA)$/.test(group));
   add('key-establishment', group, hybrid ? 'hybrid' : kem ? 'post-quantum' : classical ? 'classical' : 'unknown',
-    'Negotiated group on the default connection');
+    'Negotiated key exchange on the default connection');
   if (profile === 'cnsa-2.0') {
     const groupStatus = kem?.[1] === '1024' ? 'parameter-match' :
       /mlkem1024/i.test(group) ? 'profile-review' :

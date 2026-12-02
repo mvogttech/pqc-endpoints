@@ -3,13 +3,14 @@ import { parseArgs } from 'node:util';
 import { applyOverrides, inputs } from './inputs.js';
 import { csvReport, plainReport, remediationReport } from './report.js';
 import { scan } from './scan.js';
+import { selectProvider } from './provider.js';
 import { cnsaVerdict, findings, policySource, providerHints, remediation, revision } from './policy.js';
 
 const usage = `Usage: pqc-endpoints scan [host[:port] ...] [--file endpoints.txt|endpoints.csv]
   --profile inventory|cnsa-2.0   --format plain|table|json|csv (default plain)
   --group name                   request a single TLS 1.3 group on a separate connection
-  --provider name                tailor remediation for all targets (optional)
-                                 ${providerHints.join(', ')}
+  --provider name                override automatic provider hints for all targets
+                                 generic, ${providerHints.join(', ')}
   --resolve host:port:address    override the destination IP; repeat for distinct endpoints
   --concurrency 1..32            --timeout 1..120000 (milliseconds per handshake)
   --fail-on rule=status          repeat to enforce individual findings
@@ -23,7 +24,7 @@ function integer(value, fallback, max) {
 
 async function main() {
   const { values, positionals } = parseArgs({ allowPositionals: true, options: {
-    help: { type: 'boolean', short: 'h' }, file: { type: 'string' }, timeout: { type: 'string' },
+    help: { type: 'boolean', short: 'h' }, file: { type: 'string', multiple: true, default: [] }, timeout: { type: 'string' },
     concurrency: { type: 'string' }, profile: { type: 'string', default: 'inventory' },
     format: { type: 'string', default: 'plain' }, 'fail-on': { type: 'string', multiple: true, default: [] },
     group: { type: 'string' }, provider: { type: 'string' }, resolve: { type: 'string', multiple: true, default: [] },
@@ -31,8 +32,8 @@ async function main() {
   } });
   if (values.help) return console.log(usage);
   if (positionals.shift() !== 'scan') throw Error(usage);
-  if (values.provider !== undefined && !providerHints.includes(values.provider)) {
-    throw Error('--provider accepts ' + providerHints.join(', '));
+  if (values.provider !== undefined && values.provider !== 'generic' && !providerHints.includes(values.provider)) {
+    throw Error('--provider accepts generic, ' + providerHints.join(', '));
   }
   if (values.group !== undefined && (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(values.group) || /^(auto|default)$/i.test(values.group))) {
     throw Error('--group expects a single TLS group name, for example MLKEM1024');
@@ -54,7 +55,8 @@ async function main() {
   }
   const timeout = integer(values.timeout, 5000, 120000);
   const concurrency = integer(values.concurrency, 4, 32);
-  const targets = await inputs(positionals, values.file);
+  if (values.file.length > 1) throw Error('--file may be supplied only once');
+  const targets = await inputs(positionals, values.file[0]);
   applyOverrides(targets, values.resolve);
   const results = [];
   const queue = targets.entries();
@@ -63,8 +65,8 @@ async function main() {
       const result = await scan(target, timeout, values.group);
       const checks = findings(result.baseline, 'cnsa-2.0');
       result.cnsaVerdict = cnsaVerdict(checks);
-      if (values.provider) result.providerHint = values.provider;
-      result.remediation = remediation(checks, values.provider);
+      Object.assign(result, await selectProvider(result, values.provider, timeout));
+      result.remediation = remediation(checks, result.providerHint, result.providerSource);
       result.findings = values.profile === 'cnsa-2.0' ? checks : checks.slice(0, 1);
       results[i] = result;
     }
@@ -81,7 +83,8 @@ async function main() {
     console.table(results.map(r => ({
       endpoint: (r.host.includes(':') ? '[' + r.host + ']' : r.host) + ':' + r.port,
       'CNSA 2.0 (connection)': r.cnsaVerdict.status,
-      group: r.baseline.group || r.baseline.reason || 'unknown', probe: r.probe.status,
+      provider: r.providerHint ? r.providerHint + ' (' + r.providerSource + ')' : 'unknown',
+      exchange: r.findings[0].observed || r.baseline.reason || 'unknown', probe: r.probe.status,
       key: r.baseline.chain?.[0]?.publicKey || 'unknown',
       trust: r.baseline.trusted ? 'verified' : r.baseline.trustError || 'unknown',
       findings: r.findings.map(f => f.rule + '=' + f.status).join(' ')

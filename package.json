@@ -1,6 +1,6 @@
 {
   "name": "pqc-endpoints",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -20,6 +20,7 @@
     "inputs.js",
     "scan.js",
     "report.js",
+    "provider.js",
     "policy.js"
   ],
   "engines": {

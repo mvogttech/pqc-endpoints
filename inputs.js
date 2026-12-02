@@ -10,7 +10,13 @@ export function endpoint(value) {
     throw Error('expected a hostname, host:port, or HTTPS URL');
   }
   const address = isIP(raw) === 6 ? '[' + raw + ']' : raw;
+  const authority = urlForm ? raw.slice(8).split(/[/?#]/, 1)[0] : address;
+  const parts = /^(\[[^\]]+\]|[^:@%\[\]\x00-\x1f\x7f]+)(?::\d+)?$/u.exec(authority);
+  if (!parts) throw Error('expected an explicit host and optional numeric port without credentials');
   const url = new URL(urlForm ? raw : 'https://' + address);
+  if (isIP(url.hostname) === 4 && parts[1] !== url.hostname) {
+    throw Error('IPv4 addresses must use four decimal octets without leading zeros');
+  }
   if (url.username || url.password || !url.hostname || url.port === '0') {
     throw Error('expected a host and port 1–65535 without credentials');
   }
@@ -20,11 +26,12 @@ export function endpoint(value) {
 export function applyOverrides(targets, entries) {
   const byEndpoint = new Map(targets.map(t => [JSON.stringify([t.host, t.port]), t]));
   for (const entry of entries) {
-    const match = /^([^:/?#@\s]+):(\d+):(\[[^\]]+\]|[^:\s]+)$/.exec(entry);
+    const match = /^([^:/?#@\s]+):(\d+):(?:\[([^\[\]\s]+)\]|([\d.]+))$/.exec(entry);
     if (!match) throw Error('--resolve expects hostname:port:IPv4 or hostname:port:[IPv6]');
-    const { host, port } = endpoint(match[1] + ':' + match[2]);
-    const ip = match[3].replace(/^\[|\]$/g, '');
-    if (isIP(host) || !isIP(ip)) throw Error('--resolve requires a DNS hostname and a literal IP address');
+    const [, hostname, portText, ipv6, ipv4] = match;
+    const { host, port } = endpoint(hostname + ':' + portText);
+    const ip = ipv6 ?? ipv4;
+    if (isIP(host) || isIP(ip) !== (ipv6 ? 6 : 4)) throw Error('--resolve requires a DNS hostname and bare IPv4 or bracketed IPv6');
     const target = byEndpoint.get(JSON.stringify([host, port]));
     if (!target) throw Error('--resolve does not match an input endpoint: ' + entry);
     if (target.resolveAddress && target.resolveAddress !== ip) throw Error('conflicting --resolve entries for ' + host + ':' + port);
@@ -42,7 +49,8 @@ export async function inputs(args, file) {
     targets.get(key).inventory.push({ source, ...metadata });
   }
   args.forEach((arg, i) => add(arg, 'argument ' + (i + 1)));
-  if (file) {
+  if (file !== undefined) {
+    if (file === '') throw Error('--file requires a nonempty path');
     const data = (await readFile(file, 'utf8')).replace(/^\uFEFF/, '');
     if (extname(file).toLowerCase() === '.csv') {
       let header;

@@ -11,7 +11,7 @@ const nextCheck = {
 function diagnostic(session) {
   if (session.stage) return `${session.stage.toUpperCase()} (${session.reason}). ${nextCheck[session.stage]}`;
   if (session.trusted === false) return `Certificate verification failed (${session.trustError}). Check the hostname, certificate chain and local trust store.`;
-  if (session.status === 'connected' && !session.group) return 'The runtime did not identify a negotiated group.';
+  if (session.status === 'connected' && !session.keyExchange && !session.group) return 'The runtime did not identify the key exchange.';
   return '';
 }
 
@@ -31,6 +31,10 @@ export function remediationReport(r, includeAddress = false) {
   for (const { rule, action } of r.remediation) {
     lines.push('  ' + checkColumns[rule][0] + ': ' + action);
   }
+  if (r.providerSource === 'peer-ip') {
+    lines.push('  The peer IP identifies the network. Confirm where TLS terminates, then rescan the public hostname.');
+    return lines.join('\n');
+  }
   lines.push(r.providerHint === 'cloudflare'
     ? '  If Cloudflare cannot provide the required profile, evaluate a different public TLS termination service.'
     : '  If a CDN or load balancer terminates public TLS, apply these changes there.',
@@ -43,6 +47,10 @@ export function plainReport(r) {
   const peer = b.peer || r.resolveAddress;
   const lines = [address(r) + (peer ? ' (' + peer + ')' : ''),
     'NSA/CSS CNSA 2.0   ' + r.cnsaVerdict.status.toUpperCase() + '   (default connection)'];
+  if (r.providerHint) {
+    const basis = r.providerEvidence ? r.providerSource + ': ' + r.providerEvidence : r.providerSource;
+    lines.push(`Provider hint      ${r.providerHint} (${basis})`);
+  }
 
   if (b.status === 'connected') {
     lines.push(`Connection         ${b.protocol}  |  Certificate trust: ${b.trusted ? 'verified' : 'unverified'}`, '');
@@ -71,7 +79,8 @@ export function plainReport(r) {
     const state = { 'supported-when-requested': 'negotiated ' + p.group,
       'offer-rejected': 'TLS offer rejected', 'local-group-unavailable': 'unavailable on this client',
       inconclusive: 'inconclusive' }[p.status];
-    lines.push('', `Separate probe     ${p.offer}  |  ${state}`);
+    const peerInfo = p.peer && p.peer !== b.peer ? '  |  peer ' + p.peer : '';
+    lines.push('', `Separate probe     ${p.offer}  |  ${state}${peerInfo}`);
     const probeIssue = diagnostic(p);
     if (probeIssue && probeIssue !== baselineIssue) lines.push(probeIssue);
   }
@@ -90,7 +99,7 @@ export function csvReport(results, profile) {
   const headers = ['endpoint','source','owner','data_sensitivity','confidentiality_period','observed_at','profile',
     'resolve_address','peer','protocol','cipher','group','leaf_key','trusted','baseline_status','baseline_diagnostic',
     'probe_offer','probe_status','probe_peer','probe_group','probe_trusted','probe_diagnostic', ...results[0].findings.map(f => f.rule),
-    'cnsa_verdict','cnsa_explanation','cnsa_remediation'];
+    'cnsa_verdict','cnsa_explanation','cnsa_remediation','provider','provider_source','provider_evidence','key_exchange'];
   const rows = [headers.join(',')];
   for (const r of results) {
     const { baseline: b, probe: p } = r;
@@ -98,7 +107,8 @@ export function csvReport(results, profile) {
       rows.push([address(r),row.source,row.owner,row.data_sensitivity,row.confidentiality_period,r.observedAt,profile,
         r.resolveAddress,b.peer,b.protocol,b.cipher,b.group,b.chain?.[0]?.publicKey,b.trusted,b.status,diagnostic(b),
         p.offer || p.group,p.status,p.peer,p.group,p.trusted,diagnostic(p),...r.findings.map(f => f.status),
-        r.cnsaVerdict.status,r.cnsaVerdict.explanation,r.remediation.length ? remediationReport(r) : ''].map(csvField).join(','));
+        r.cnsaVerdict.status,r.cnsaVerdict.explanation,r.remediation.length ? remediationReport(r) : '',
+        r.providerHint,r.providerSource,r.providerEvidence,r.findings[0].observed].map(csvField).join(','));
     }
   }
   return rows.join('\r\n');

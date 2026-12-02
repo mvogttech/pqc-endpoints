@@ -9,6 +9,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { applyOverrides, endpoint } from '../inputs.js';
+import { plainReport } from '../report.js';
 import { parse } from 'csv-parse/sync';
 import { cnsaVerdict, findings, providerHints, remediation } from '../policy.js';
 
@@ -27,6 +28,43 @@ test('normalize equivalent endpoints and reject malformed targets', () => {
   assert.deepEqual(endpoint('[::1]:8443'), { host: '::1', port: 8443 });
   assert.throws(() => endpoint('http://example.com'));
   assert.throws(() => endpoint('https://user@host'));
+  for (const raw of ['010.0.0.1', '192.168.1', 'https://0x7f000001/path', '2130706433',
+    'https:///docs', 'https:////reports', 'https://@example.com', 'example.com:']) {
+    assert.throws(() => endpoint(raw), undefined, raw);
+  }
+  assert.deepEqual(endpoint('::1'), endpoint('https://[::1]/doc'));
+  assert.deepEqual(endpoint('https://192.0.2.9:8443/path'), { host: '192.0.2.9', port: 8443 });
+});
+
+test('empty file flags fail even with a positional target', async () => {
+  for (const flag of [['--file='], ['--file', '']]) {
+    const reply = await invoke(['127.0.0.1:1', ...flag]);
+    assert.equal(reply.code, 1);
+    assert.match(reply.stderr, /--file.*path/);
+    assert.equal(reply.stdout, '');
+  }
+});
+
+test('resolve accepts bare IPv4 and bracketed IPv6 only', () => {
+  const entry = 'origin.test:443:';
+  for (const address of ['[127.0.0.1', '127.0.0.1]', '[127.0.0.1]', '::1', '[::1', '::1]', '[[::1]]']) {
+    assert.throws(() => applyOverrides([endpoint('origin.test')], [entry + address]), /--resolve/, address);
+  }
+  for (const [address, expected] of [['127.0.0.1', '127.0.0.1'], ['[::1]', '::1']]) {
+    const target = endpoint('origin.test');
+    applyOverrides([target], [entry + address]);
+    assert.equal(target.resolveAddress, expected);
+  }
+});
+
+test('plain probe output identifies an independently reached peer', () => {
+  const probe = { status: 'supported-when-requested', offer: 'MLKEM1024', group: 'MLKEM1024', peer: '192.0.2.2' };
+  for (const peer of [undefined, '192.0.2.1', probe.peer]) {
+    const text = plainReport({ host: 'api.example', port: 443, baseline: { status: 'error', peer },
+      probe, cnsaVerdict: { status: 'inconclusive' }, remediation: [] });
+    const line = text.split('\n').find(s => s.startsWith('Separate probe'));
+    assert.equal(line.includes('peer 192.0.2.2'), peer !== probe.peer);
+  }
 });
 
 test('missing and unfamiliar evidence stays unknown', () => {
@@ -69,6 +107,18 @@ test('CLI verifies real handshakes, inputs and policy exits', async t => {
   await run('openssl', ['req','-x509','-newkey','rsa:2048','-nodes','-keyout',keyFile,
     '-out',certFile,'-days','1','-subj','/CN=localhost','-addext','subjectAltName=DNS:origin.test']);
   const key = await readFile(keyFile), cert = await readFile(certFile);
+  for (const [cipher, exchange] of [['DHE-RSA-AES256-GCM-SHA384', 'DHE'], ['AES256-GCM-SHA384', 'RSA']]) {
+    const legacy = tls.createServer({ key, cert, minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2',
+      dhparam: 'auto', ciphers: cipher }, s => s.end());
+    const addr = await listen(legacy);
+    t.after(() => new Promise(r => legacy.close(r)));
+    const reply = await invoke([addr, '--format', 'json', '--profile', 'cnsa-2.0', '--fail-on', 'key-establishment=classical']);
+    assert.equal(reply.code, 2, reply.stderr);
+    const [record] = JSON.parse(reply.stdout).results;
+    assert.equal(record.baseline.keyExchange, exchange);
+    assert.equal(record.findings[0].status, 'classical');
+    assert.equal(record.findings[1].status, 'mismatch');
+  }
   const groups = ['X25519'];
   try { tls.createSecureContext({ ecdhCurve: 'X25519MLKEM768' }); groups.push('X25519MLKEM768'); }
   catch { t.diagnostic('Local provider lacks X25519MLKEM768'); }
@@ -80,6 +130,11 @@ test('CLI verifies real handshakes, inputs and policy exits', async t => {
   }
   const txt = join(dir, 'targets.txt'), csv = join(dir, 'targets.csv');
   await writeFile(txt, '# local fixtures\r\n' + targets.join('\r\n'));
+  await t.test('rejects repeated inventory files before reading either one', async () => {
+    const reply = await invoke(['--file', join(dir, 'missing.txt'), '--file=' + txt]);
+    assert.equal(reply.code, 1);
+    assert.match(reply.stderr, /--file.*only once/);
+  });
   await writeFile(csv, 'endpoint,owner,data_sensitivity\r\n' + targets.map(x => x + ',"SRE, TLS",high').join('\r\n'));
   for (const args of [targets, ['--file', txt], ['--file', csv]]) {
     const reply = await invoke([...args,'--profile','cnsa-2.0','--format','json','--fail-on','cnsa-key-establishment=mismatch']);
@@ -118,10 +173,54 @@ test('CLI verifies real handshakes, inputs and policy exits', async t => {
   assert.equal(results[1].baseline.reason, 'TIMEOUT');
   assert.equal(results[1].cnsaVerdict.status, 'inconclusive');
   assert.equal(results[1].baseline.stage, 'tls');
+  await t.test('retains the connected peer on TLS timeout and early disconnect', async () => {
+    assert.equal(results[1].baseline.peer, '127.0.0.1');
+    const closing = net.createServer(socket => socket.once('data', () => socket.destroy()));
+    const target = await listen(closing);
+    try {
+      const reply = await invoke([target, '--group', 'X25519', '--format', 'json']);
+      const [record] = JSON.parse(reply.stdout).results;
+      for (const session of [record.baseline, record.probe]) {
+        assert.equal(session.stage, 'tls');
+        assert.equal(session.peer, '127.0.0.1');
+      }
+    } finally { await new Promise(resolve => closing.close(resolve)); }
+  });
   const port = targets[0].split(':')[1];
   const origin = 'origin.test:' + port;
   const override = ['--resolve', origin + ':127.0.0.1'];
   const trustedEnv = { env: { ...process.env, NODE_EXTRA_CA_CERTS: certFile } };
+  await t.test('sends dotless SNI on both handshakes for an absolute DNS name', async () => {
+    const names = [];
+    const server = tls.createServer({ key, cert, SNICallback(name, cb) {
+      names.push(name);
+      cb(null, tls.createSecureContext({ key, cert }));
+    } }, socket => socket.end());
+    const addr = await listen(server);
+    try {
+      const target = 'origin.test.:' + addr.split(':')[1];
+      const reply = await invoke([target, '--resolve', target + ':127.0.0.1', '--group', 'X25519', '--format', 'json']);
+      const [record] = JSON.parse(reply.stdout).results;
+      assert.equal(record.host, 'origin.test.');
+      assert.deepEqual(names, ['origin.test', 'origin.test']);
+    } finally { await new Promise(resolve => server.close(resolve)); }
+  });
+  // Route the TLS connection to the trusted fixture and provide deterministic attribution DNS.
+  const dnsFixture = join(dir, 'edge-dns.cjs');
+  await writeFile(dnsFixture, `
+    const dns = require('node:dns');
+    const lookup = dns.lookup;
+    dns.lookup = (name, options, cb) => lookup(name === 'origin.test' ? '127.0.0.1' : name, options, cb);
+    dns.promises.Resolver.prototype.resolveCname = async () => ['fixture.cloudfront.net'];
+    dns.promises.Resolver.prototype.resolve4 = async () => ['127.0.0.1'];
+  `);
+  const detected = await run(process.execPath, ['--require', dnsFixture, cli, 'scan', origin, '--format', 'json'], trustedEnv);
+  const [edge] = JSON.parse(detected.stdout).results;
+  assert.equal(edge.baseline.trusted, true);
+  assert.equal(edge.providerHint, 'aws-cloudfront');
+  assert.equal(edge.providerSource, 'dns');
+  assert.equal(edge.providerEvidence, 'fixture.cloudfront.net');
+  assert.match(edge.remediation[0].action, /CloudFront viewer TLS/);
   const trusted = await run(process.execPath, [cli, 'scan', origin, ...override, '--group','X25519','--format','json'], trustedEnv);
   const [pinned] = JSON.parse(trusted.stdout).results;
   for (const session of [pinned.baseline, pinned.probe]) {
@@ -141,6 +240,15 @@ test('CLI verifies real handshakes, inputs and policy exits', async t => {
   const control = await invoke(args);
   assert.equal(control.code, 2);
   const [generic] = JSON.parse(control.stdout).results;
+  await t.test('a group the client cannot offer leaves the default verdict intact', async () => {
+    const reply = await invoke([...args, '--group', 'secp256k1', '--fail-incomplete']);
+    assert.equal(reply.code, 3);
+    const [record] = JSON.parse(reply.stdout).results;
+    assert.equal(record.probe.status, 'local-group-unavailable');
+    assert.equal(record.probe.stage, 'client');
+    assert.equal(record.probe.reason, 'ERR_SSL_NO_SUITABLE_GROUPS');
+    assert.deepEqual(record.cnsaVerdict, generic.cnsaVerdict);
+  });
   assert.equal(generic.providerHint, undefined);
   for (const provider of providerHints) {
     const managed = await invoke([...args, '--provider', provider]);
@@ -186,5 +294,9 @@ test('CLI verifies real handshakes, inputs and policy exits', async t => {
   }
   await writeFile(csv, 'endpoint\nhttps://name:99999');
   assert.match((await invoke(['--file', csv])).stderr, /targets\.csv:2/);
+  await writeFile(csv, 'endpoint\nhttps:///docs');
+  assert.match((await invoke(['--file', csv])).stderr, /targets\.csv:2/);
+  await writeFile(txt, '# endpoints\n010.0.0.1');
+  assert.match((await invoke(['--file', txt])).stderr, /targets\.txt:2/);
 });
 
