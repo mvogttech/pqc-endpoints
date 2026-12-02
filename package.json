@@ -1,0 +1,34 @@
+{
+  "name": "pqc-endpoints",
+  "version": "0.1.0",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mvogttech/pqc-endpoints.git"
+  },
+  "homepage": "https://github.com/mvogttech/pqc-endpoints#readme",
+  "bugs": {
+    "url": "https://github.com/mvogttech/pqc-endpoints/issues"
+  },
+  "description": "Inventory TLS endpoint cryptography and compare observable CNSA 2.0 parameters",
+  "type": "module",
+  "bin": {
+    "pqc-endpoints": "./cli.js"
+  },
+  "files": [
+    "cli.js",
+    "inputs.js",
+    "scan.js",
+    "report.js",
+    "policy.js"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "csv-parse": "7.0.3"
+  }
+}

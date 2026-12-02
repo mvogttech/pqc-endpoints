@@ -1,0 +1,31 @@
+name: Test packed CLI
+on: [push, pull_request]
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: [24, 26]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci
+      - name: Install and exercise the package
+        shell: pwsh
+        run: |
+          $archive = (npm pack --json --pack-destination $env:RUNNER_TEMP | ConvertFrom-Json).filename
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $prefix = Join-Path $env:RUNNER_TEMP 'pqc-package'
+          npm install --prefix $prefix (Join-Path $env:RUNNER_TEMP $archive)
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:PQC_TEST_CLI = Join-Path $prefix 'node_modules/pqc-endpoints/cli.js'
+          Push-Location $prefix
+          try {
+            npx --no-install pqc-endpoints --help
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+          npm test
+
