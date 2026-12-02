@@ -18,9 +18,30 @@ Key exchange         X25519MLKEM768 (hybrid)  ML-KEM-1024  MISMATCH
 Encryption           TLS_AES_256_GCM_SHA384   AES-256      MATCH
 Certificate key      EC                       ML-DSA-87    MISMATCH
 Handshake signature  Unavailable              ML-DSA-87    UNKNOWN
+
+Remediation
+  Key exchange: Configure the TLS listener to negotiate ML-KEM-1024 under the applicable profile. Test client support before enforcing it.
+  Certificate key: Provision an ML-DSA-87 server key and certificate on the TLS listener. Verify client support and chain trust.
+  If a CDN or load balancer terminates public TLS, apply these changes there.
+  Origin settings affect a separate connection. Rescan the public hostname after rollout.
 ```
 
 Every scan includes a CNSA 2.0 verdict for the default connection. **Noncompliant** means at least one observed parameter conflicts with the profile. **Inconclusive** means the scanner could not establish a mismatch or confirm compliance. A successful separate group probe describes another connection and does not change this verdict. The default report lists each checked parameter with its observed value, expected value, and result. Use `--profile cnsa-2.0` to include the individual checks in structured exports.
+
+## Remediation
+
+Use `--provider` to identify the service terminating the scanned TLS connection. For example, if CloudFront serves the public hostname and an ALB is its origin, use `--provider aws-cloudfront` for the public scan and `--provider aws-alb` when scanning the ALB directly. The hint applies to every target in the invocation and selects remediation text only. Omit it for generic listener advice.
+
+| Provider hint | Where to check |
+| --- | --- |
+| `aws-alb` | HTTPS listener security policy and listener certificate. CNSA2 interoperability policies offer standalone ML-KEM-1024 with classical fallback. [AWS listener policies](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/describe-ssl-policies.html) |
+| `azure-front-door` | Custom domain key exchange policy, TLS policy, and domain certificate. A custom policy can offer the P-384/ML-KEM-1024 hybrid, which needs profile review. Default domains use a fixed Standard policy. [Front Door key exchange policies](https://learn.microsoft.com/en-us/azure/frontdoor/tls-key-exchange-policy) |
+| `aws-cloudfront` | Distribution viewer security policy and viewer certificate. The documented viewer PQ groups use ML-KEM-768. [CloudFront viewer TLS](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/secure-connections-supported-viewer-protocols-ciphers.html) |
+| `gcp-load-balancer` | Frontend target proxy SSL policy and certificate configuration. [Google Cloud SSL policies](https://docs.cloud.google.com/load-balancing/docs/ssl-policies-concepts) |
+| `akamai` | Property Manager PQC Client to Edge behavior and the hostname's edge TLS deployment. [Akamai client-to-edge PQC](https://techdocs.akamai.com/property-mgr/reference/ga-pqc-client-to-edge) |
+| `cloudflare` | Visitor-facing TLS and edge certificate capabilities. [Cloudflare PQC support by connection](https://developers.cloudflare.com/ssl/post-quantum-cryptography/pqc-cloudflare-products/) |
+
+Confirmed mismatches receive actions in the terminal report, JSON `remediation` array and CSV `cnsa_remediation` column. Unknown and review-only findings still require evidence.
 
 ## Scan a list
 

@@ -1,13 +1,15 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
 import { applyOverrides, inputs } from './inputs.js';
-import { csvReport, plainReport } from './report.js';
+import { csvReport, plainReport, remediationReport } from './report.js';
 import { scan } from './scan.js';
-import { cnsaVerdict, findings, policySource, revision } from './policy.js';
+import { cnsaVerdict, findings, policySource, providerHints, remediation, revision } from './policy.js';
 
 const usage = `Usage: pqc-endpoints scan [host[:port] ...] [--file endpoints.txt|endpoints.csv]
   --profile inventory|cnsa-2.0   --format plain|table|json|csv (default plain)
   --group name                   request a single TLS 1.3 group on a separate connection
+  --provider name                tailor remediation for all targets (optional)
+                                 ${providerHints.join(', ')}
   --resolve host:port:address    override the destination IP; repeat for distinct endpoints
   --concurrency 1..32            --timeout 1..120000 (milliseconds per handshake)
   --fail-on rule=status          repeat to enforce individual findings
@@ -24,11 +26,14 @@ async function main() {
     help: { type: 'boolean', short: 'h' }, file: { type: 'string' }, timeout: { type: 'string' },
     concurrency: { type: 'string' }, profile: { type: 'string', default: 'inventory' },
     format: { type: 'string', default: 'plain' }, 'fail-on': { type: 'string', multiple: true, default: [] },
-    group: { type: 'string' }, resolve: { type: 'string', multiple: true, default: [] },
+    group: { type: 'string' }, provider: { type: 'string' }, resolve: { type: 'string', multiple: true, default: [] },
     'fail-incomplete': { type: 'boolean' }
   } });
   if (values.help) return console.log(usage);
   if (positionals.shift() !== 'scan') throw Error(usage);
+  if (values.provider !== undefined && !providerHints.includes(values.provider)) {
+    throw Error('--provider accepts ' + providerHints.join(', '));
+  }
   if (values.group !== undefined && (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(values.group) || /^(auto|default)$/i.test(values.group))) {
     throw Error('--group expects a single TLS group name, for example MLKEM1024');
   }
@@ -58,6 +63,8 @@ async function main() {
       const result = await scan(target, timeout, values.group);
       const checks = findings(result.baseline, 'cnsa-2.0');
       result.cnsaVerdict = cnsaVerdict(checks);
+      if (values.provider) result.providerHint = values.provider;
+      result.remediation = remediation(checks, values.provider);
       result.findings = values.profile === 'cnsa-2.0' ? checks : checks.slice(0, 1);
       results[i] = result;
     }
@@ -79,6 +86,7 @@ async function main() {
       trust: r.baseline.trusted ? 'verified' : r.baseline.trustError || 'unknown',
       findings: r.findings.map(f => f.rule + '=' + f.status).join(' ')
     })));
+    for (const r of results.filter(r => r.remediation.length)) console.log('\n' + remediationReport(r, true));
   }
   const incomplete = results.some(r => r.findings.some(f => f.status === 'unknown') ||
     ['inconclusive','local-group-unavailable'].includes(r.probe.status));

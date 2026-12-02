@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { applyOverrides, endpoint } from '../inputs.js';
 import { parse } from 'csv-parse/sync';
-import { cnsaVerdict, findings } from '../policy.js';
+import { cnsaVerdict, findings, providerHints, remediation } from '../policy.js';
 
 const run = promisify(execFile);
 const cli = process.env.PQC_TEST_CLI || fileURLToPath(new URL('../cli.js', import.meta.url));
@@ -33,6 +33,24 @@ test('missing and unfamiliar evidence stays unknown', () => {
   for (const baseline of [{}, { group: 'futureGroup' }]) {
     assert.equal(findings(baseline, 'cnsa-2.0')[1].status, 'unknown');
   }
+});
+
+test('remediation follows confirmed mismatches and the supplied edge owner', () => {
+  const baseline = { group: 'X25519', cipher: 'TLS_AES_128_GCM_SHA256', chain: [{ publicKey: 'rsa' }] };
+  const checks = findings(baseline, 'cnsa-2.0');
+  const generic = remediation(checks);
+  assert.deepEqual(generic.map(r => r.rule), ['cnsa-key-establishment', 'cnsa-encryption', 'cnsa-leaf-key']);
+  assert.match(generic[1].action, /AES-256/);
+  assert.ok(remediation(checks, 'cloudflare').every(r => r.action.includes('Cloudflare')));
+  for (const provider of providerHints) {
+    const advice = remediation(checks, provider);
+    assert.deepEqual(advice.map(r => r.rule), generic.map(r => r.rule));
+    assert.ok(advice.every(r => typeof r.action === 'string' && r.action.length > 0), provider);
+    assert.deepEqual(remediation(findings({}, 'cnsa-2.0'), provider), []);
+  }
+  assert.deepEqual(remediation(findings({}, 'cnsa-2.0')), []);
+  assert.deepEqual(remediation(findings({ group: 'SecP384r1MLKEM1024', cipher: 'TLS_AES_256_GCM_SHA384',
+    chain: [{ publicKey: 'ml-dsa-87' }] }, 'cnsa-2.0')), []);
 });
 
 test('matching parameters and review-only hybrids cannot establish compliance', () => {
@@ -118,6 +136,22 @@ test('CLI verifies real handshakes, inputs and policy exits', async t => {
   assert.match(mismatch.stdout, /ERR_TLS_CERT_ALTNAME_INVALID/);
   assert.match(mismatch.stdout, /Key exchange +X25519 \(classical\) +ML-KEM-1024 +MISMATCH/);
   assert.match(mismatch.stdout, /Handshake signature +Unavailable +ML-DSA-87 +UNKNOWN/);
+  assert.match(mismatch.stdout, /Remediation\s+Key exchange:/);
+  const args = [targets[0], '--format', 'json', '--profile', 'cnsa-2.0', '--fail-on', 'cnsa-key-establishment=mismatch'];
+  const control = await invoke(args);
+  assert.equal(control.code, 2);
+  const [generic] = JSON.parse(control.stdout).results;
+  assert.equal(generic.providerHint, undefined);
+  for (const provider of providerHints) {
+    const managed = await invoke([...args, '--provider', provider]);
+    assert.equal(managed.code, control.code, provider);
+    const [result] = JSON.parse(managed.stdout).results;
+    assert.equal(result.providerHint, provider);
+    assert.deepEqual(result.findings, generic.findings, provider);
+    assert.deepEqual(result.cnsaVerdict, generic.cnsaVerdict, provider);
+    assert.notDeepEqual(result.remediation, generic.remediation, provider);
+  }
+  assert.equal((await invoke([...args, '--provider', 'aws'])).code, 1);
   const unsupported = await invoke([targets[0],'--group','AbsentGroup','--format','json']);
   assert.equal(JSON.parse(unsupported.stdout).results[0].probe.stage, 'client');
   assert.equal((await invoke([targets[0],'--group','X25519:P-256'])).code, 1);
@@ -136,6 +170,7 @@ test('CLI verifies real handshakes, inputs and policy exits', async t => {
   assert.equal(rows[0].peer, '127.0.0.1');
   assert.equal(rows[0]['cnsa-key-establishment'], 'mismatch');
   assert.equal(rows[0].cnsa_verdict, 'noncompliant');
+  assert.match(rows[0].cnsa_remediation, /ML-DSA-87/);
   assert.equal(rows[0].probe_status, 'supported-when-requested');
   assert.match(rows[0].baseline_diagnostic, /Certificate verification failed/);
   let providerSupportsKem = true;

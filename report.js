@@ -26,6 +26,18 @@ const checkColumns = {
   'cnsa-handshake-signature': ['Handshake signature', 'ML-DSA-87']
 };
 
+export function remediationReport(r, includeAddress = false) {
+  const lines = [includeAddress ? 'Remediation for ' + address(r) : 'Remediation'];
+  for (const { rule, action } of r.remediation) {
+    lines.push('  ' + checkColumns[rule][0] + ': ' + action);
+  }
+  lines.push(r.providerHint === 'cloudflare'
+    ? '  If Cloudflare cannot provide the required profile, evaluate a different public TLS termination service.'
+    : '  If a CDN or load balancer terminates public TLS, apply these changes there.',
+    '  Origin settings affect a separate connection. Rescan the public hostname after rollout.');
+  return lines.join('\n');
+}
+
 export function plainReport(r) {
   const { baseline: b, probe: p } = r;
   const peer = b.peer || r.resolveAddress;
@@ -63,6 +75,7 @@ export function plainReport(r) {
     const probeIssue = diagnostic(p);
     if (probeIssue && probeIssue !== baselineIssue) lines.push(probeIssue);
   }
+  if (r.remediation.length) lines.push('', remediationReport(r));
   return lines.join('\n');
 }
 
@@ -77,7 +90,7 @@ export function csvReport(results, profile) {
   const headers = ['endpoint','source','owner','data_sensitivity','confidentiality_period','observed_at','profile',
     'resolve_address','peer','protocol','cipher','group','leaf_key','trusted','baseline_status','baseline_diagnostic',
     'probe_offer','probe_status','probe_peer','probe_group','probe_trusted','probe_diagnostic', ...results[0].findings.map(f => f.rule),
-    'cnsa_verdict','cnsa_explanation'];
+    'cnsa_verdict','cnsa_explanation','cnsa_remediation'];
   const rows = [headers.join(',')];
   for (const r of results) {
     const { baseline: b, probe: p } = r;
@@ -85,7 +98,7 @@ export function csvReport(results, profile) {
       rows.push([address(r),row.source,row.owner,row.data_sensitivity,row.confidentiality_period,r.observedAt,profile,
         r.resolveAddress,b.peer,b.protocol,b.cipher,b.group,b.chain?.[0]?.publicKey,b.trusted,b.status,diagnostic(b),
         p.offer || p.group,p.status,p.peer,p.group,p.trusted,diagnostic(p),...r.findings.map(f => f.status),
-        r.cnsaVerdict.status,r.cnsaVerdict.explanation].map(csvField).join(','));
+        r.cnsaVerdict.status,r.cnsaVerdict.explanation,r.remediation.length ? remediationReport(r) : ''].map(csvField).join(','));
     }
   }
   return rows.join('\r\n');
