@@ -1,6 +1,29 @@
 export const policySource = 'https://media.defense.gov/2022/Sep/07/2003071836/-1/-1/0/CSI_CNSA_2.0_FAQ_.PDF';
 export const revision = 'NSA CNSA 2.0 FAQ v2.2 (October 2026), pp. 7, 28';
 
+export function cnsaVerdict(rows) {
+  const expected = {
+    'cnsa-key-establishment': 'ML-KEM-1024 key establishment',
+    'cnsa-encryption': 'AES-256 encryption',
+    'cnsa-leaf-key': 'an ML-DSA-87 certificate key'
+  };
+  const failures = rows.filter(f => f.status === 'mismatch');
+  if (failures.length) {
+    const differences = failures.map(f => {
+      const observed = f.rule === 'cnsa-leaf-key' ? f.observed.toUpperCase() : f.observed;
+      return `Observed ${observed}, expected ${expected[f.rule]}.`;
+    });
+    return { status: 'noncompliant', explanation: differences.join(' ') };
+  }
+  if (rows.every(f => f.observed == null)) {
+    return { status: 'inconclusive', explanation: 'No usable default-handshake evidence was available.' };
+  }
+  const review = rows.find(f => f.status === 'profile-review');
+  return { status: 'inconclusive', explanation: review
+    ? `${review.observed} requires profile-specific review. The handshake signature is unverified.`
+    : 'No mismatch was established. The handshake signature is unverified, so full compliance cannot be confirmed.' };
+}
+
 export function findings(baseline, profile) {
   const { group, cipher, chain = [] } = baseline;
   const rows = [];

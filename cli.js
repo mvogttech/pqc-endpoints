@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util';
 import { applyOverrides, inputs } from './inputs.js';
 import { csvReport, plainReport } from './report.js';
 import { scan } from './scan.js';
-import { findings, policySource, revision } from './policy.js';
+import { cnsaVerdict, findings, policySource, revision } from './policy.js';
 
 const usage = `Usage: pqc-endpoints scan [host[:port] ...] [--file endpoints.txt|endpoints.csv]
   --profile inventory|cnsa-2.0   --format plain|table|json|csv (default plain)
@@ -56,14 +56,16 @@ async function main() {
   async function worker() {
     for (const [i, target] of queue) {
       const result = await scan(target, timeout, values.group);
-      result.findings = findings(result.baseline, values.profile);
+      const checks = findings(result.baseline, 'cnsa-2.0');
+      result.cnsaVerdict = cnsaVerdict(checks);
+      result.findings = values.profile === 'cnsa-2.0' ? checks : checks.slice(0, 1);
       results[i] = result;
     }
   }
   await Promise.all(Array.from({ length: Math.min(targets.length, concurrency) }, worker));
   if (values.format === 'json') {
     console.log(JSON.stringify({ schemaVersion: 1, node: process.version, openssl: process.versions.openssl,
-      profile: values.profile, ...(values.profile === 'cnsa-2.0' && { revision, policySource }), results }, null, 2));
+      profile: values.profile, revision, policySource, results }, null, 2));
   } else if (values.format === 'plain') {
     console.log(results.map(plainReport).join('\n\n'));
   } else if (values.format === 'csv') {
@@ -71,6 +73,7 @@ async function main() {
   } else {
     console.table(results.map(r => ({
       endpoint: (r.host.includes(':') ? '[' + r.host + ']' : r.host) + ':' + r.port,
+      'CNSA 2.0 (connection)': r.cnsaVerdict.status,
       group: r.baseline.group || r.baseline.reason || 'unknown', probe: r.probe.status,
       key: r.baseline.chain?.[0]?.publicKey || 'unknown',
       trust: r.baseline.trusted ? 'verified' : r.baseline.trustError || 'unknown',

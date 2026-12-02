@@ -10,13 +10,14 @@ Sample output from December 2, 2026. The peer address and negotiated parameters 
 
 ```text
 www.cloudflare.com:443 (104.16.124.96)
+NSA/CSS CNSA 2.0 (observed connection): NONCOMPLIANT. Observed X25519MLKEM768, expected ML-KEM-1024 key establishment. Observed EC, expected an ML-DSA-87 certificate key.
 Hybrid key exchange negotiated by default (X25519MLKEM768).
 TLSv1.3, TLS_AES_256_GCM_SHA384. Leaf certificate key: EC. Certificate trust: verified.
 The TLS handshake signature is unknown because this runtime does not expose it.
 X25519MLKEM768 was observed on the default connection.
 ```
 
-This connection used hybrid key exchange and a classical elliptic-curve certificate key. Add `--profile cnsa-2.0` to compare each observed parameter with the NSA profile.
+Every scan includes a CNSA 2.0 verdict for the default connection. **Noncompliant** means at least one observed parameter conflicts with the profile. **Inconclusive** means the scanner could not establish a mismatch or confirm compliance. A successful separate group probe describes another connection and does not change this verdict. Use `--profile cnsa-2.0` for the individual checks, including parameter matches and unknowns.
 
 ## Scan a list
 

@@ -20,6 +20,7 @@ function address(r) {
 export function plainReport(r) {
   const { baseline: b, probe: p } = r;
   const lines = [address(r) + (b.peer || r.resolveAddress ? ' (' + (b.peer || r.resolveAddress) + ')' : '')];
+  lines.push(`NSA/CSS CNSA 2.0 (observed connection): ${r.cnsaVerdict.status.toUpperCase()}. ${r.cnsaVerdict.explanation}`);
   if (b.status === 'connected') {
     const kind = r.findings[0].status;
     const label = { hybrid: 'Hybrid', classical: 'Classical', 'post-quantum': 'Post-quantum' }[kind];
@@ -60,14 +61,16 @@ function csvField(value) {
 export function csvReport(results, profile) {
   const headers = ['endpoint','source','owner','data_sensitivity','confidentiality_period','observed_at','profile',
     'resolve_address','peer','protocol','cipher','group','leaf_key','trusted','baseline_status','baseline_diagnostic',
-    'probe_offer','probe_status','probe_peer','probe_group','probe_trusted','probe_diagnostic', ...results[0].findings.map(f => f.rule)];
+    'probe_offer','probe_status','probe_peer','probe_group','probe_trusted','probe_diagnostic', ...results[0].findings.map(f => f.rule),
+    'cnsa_verdict','cnsa_explanation'];
   const rows = [headers.join(',')];
   for (const r of results) {
     const { baseline: b, probe: p } = r;
     for (const row of r.inventory) {
       rows.push([address(r),row.source,row.owner,row.data_sensitivity,row.confidentiality_period,r.observedAt,profile,
         r.resolveAddress,b.peer,b.protocol,b.cipher,b.group,b.chain?.[0]?.publicKey,b.trusted,b.status,diagnostic(b),
-        p.offer || p.group,p.status,p.peer,p.group,p.trusted,diagnostic(p),...r.findings.map(f => f.status)].map(csvField).join(','));
+        p.offer || p.group,p.status,p.peer,p.group,p.trusted,diagnostic(p),...r.findings.map(f => f.status),
+        r.cnsaVerdict.status,r.cnsaVerdict.explanation].map(csvField).join(','));
     }
   }
   return rows.join('\r\n');

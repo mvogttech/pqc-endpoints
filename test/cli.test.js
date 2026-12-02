@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { applyOverrides, endpoint } from '../inputs.js';
 import { parse } from 'csv-parse/sync';
-import { findings } from '../policy.js';
+import { cnsaVerdict, findings } from '../policy.js';
 
 const run = promisify(execFile);
 const cli = process.env.PQC_TEST_CLI || fileURLToPath(new URL('../cli.js', import.meta.url));
@@ -32,6 +32,15 @@ test('normalize equivalent endpoints and reject malformed targets', () => {
 test('missing and unfamiliar evidence stays unknown', () => {
   for (const baseline of [{}, { group: 'futureGroup' }]) {
     assert.equal(findings(baseline, 'cnsa-2.0')[1].status, 'unknown');
+  }
+});
+
+test('matching parameters and review-only hybrids cannot establish compliance', () => {
+  for (const group of ['MLKEM1024', 'SecP384r1MLKEM1024']) {
+    const baseline = { group, cipher: 'TLS_AES_256_GCM_SHA384', chain: [{ publicKey: 'ml-dsa-87' }] };
+    const verdict = cnsaVerdict(findings(baseline, 'cnsa-2.0'));
+    assert.equal(verdict.status, 'inconclusive');
+    assert.match(verdict.explanation, /unverified/);
   }
 });
 
@@ -67,6 +76,8 @@ test('CLI verifies real handshakes, inputs and policy exits', async t => {
       assert.equal(r.baseline.handshakeSignature, null);
       assert.equal(r.findings[0].status, i ? 'hybrid' : 'classical');
       assert.equal(r.findings[1].status, 'mismatch');
+      assert.equal(r.cnsaVerdict.status, 'noncompliant');
+      assert.match(r.cnsaVerdict.explanation, /ML-KEM-1024/);
       assert.equal(r.probe.status, i ? 'observed-by-default' : groups.length === 2 ? 'offer-rejected' : 'local-group-unavailable');
       if (args.includes(csv)) assert.equal(r.inventory[0].owner, 'SRE, TLS');
     }
@@ -87,6 +98,7 @@ test('CLI verifies real handshakes, inputs and policy exits', async t => {
   const { results } = JSON.parse(partial.stdout);
   assert.equal(results[0].baseline.status, 'connected');
   assert.equal(results[1].baseline.reason, 'TIMEOUT');
+  assert.equal(results[1].cnsaVerdict.status, 'inconclusive');
   assert.equal(results[1].baseline.stage, 'tls');
   const port = targets[0].split(':')[1];
   const origin = 'origin.test:' + port;
@@ -122,6 +134,7 @@ test('CLI verifies real handshakes, inputs and policy exits', async t => {
   assert.equal(rows[0].confidentiality_period, '10 years');
   assert.equal(rows[0].peer, '127.0.0.1');
   assert.equal(rows[0]['cnsa-key-establishment'], 'mismatch');
+  assert.equal(rows[0].cnsa_verdict, 'noncompliant');
   assert.equal(rows[0].probe_status, 'supported-when-requested');
   assert.match(rows[0].baseline_diagnostic, /Certificate verification failed/);
   let providerSupportsKem = true;
